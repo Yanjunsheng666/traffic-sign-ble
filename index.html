@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ESP32 红绿灯 / R-L 路牌</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #101722; color: #f2f6fb; }
+    main { max-width: 740px; margin: auto; padding: 20px 16px 60px; }
+    h1 { font-size: 1.55rem; margin: 4px 0 5px; }
+    h2 { font-size: 1.12rem; margin: 0 0 16px; }
+    p { line-height: 1.5; }
+    .sub { color: #9eacbe; margin: 0 0 24px; font-size: .92rem; }
+    .card { background: #1b2636; border: 1px solid #31425a; border-radius: 16px; padding: 18px; margin-bottom: 16px; }
+    .status { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .pill { background: #2a3a4f; border-radius: 50px; padding: 7px 11px; font-size: .88rem; }
+    .warning { color: #ffd58a; }
+    .group { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; }
+    .signs { grid-template-columns: repeat(2, 1fr); }
+    button, input, select { font: inherit; }
+    button { cursor: pointer; color: #f2f6fb; background: #2a3a4f; border: 1px solid #4c627d; border-radius: 12px; min-height: 48px; padding: 9px; }
+    button:active { transform: translateY(1px); }
+    button.active { outline: 2px solid #fff; outline-offset: 1px; }
+    button[data-light=red].active { background: #a62636; }
+    button[data-light=amber].active { background: #9a6419; }
+    button[data-light=green].active { background: #217c4d; }
+    button[data-direction].active { background: #315e9c; }
+    button.primary { background: #316bd6; border-color: #6492ed; font-weight: 650; }
+    button.danger { min-height: 36px; padding: 4px 12px; background: #4d2c36; border-color: #88515c; }
+    label { display: block; margin: 14px 0 6px; font-weight: 600; }
+    input[type=range] { width: 100%; accent-color: #6a9df0; }
+    input:not([type=range]), select { width: 100%; min-height: 45px; padding: 9px; border-radius: 10px; border: 1px solid #526783; background: #111b29; color: #f2f6fb; }
+    .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .hint { color: #aebbd0; font-size: .86rem; margin: 10px 0 0; }
+    .task { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #34455a; }
+    .task small { display: block; color: #aebbd0; margin-top: 4px; }
+    .phase { border-top: 1px solid #34455a; padding: 13px 0; }
+    .phase.current { border-left: 3px solid #64a2ff; padding-left: 10px; }
+    .phase-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #c7d5e8; font-weight: 650; }
+    .phase-actions { display: flex; gap: 6px; }
+    .phase-actions button { min-height: 34px; padding: 3px 9px; }
+    .phase-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; align-items: end; }
+    .phase-fields label { font-size: .82rem; margin-top: 8px; }
+    .phase-fields input, .phase-fields select { min-width: 0; }
+    .empty { color: #9eacbe; }
+    #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 30px); background: #31425a; padding: 10px 15px; border-radius: 10px; box-shadow: 0 8px 20px #0008; display: none; }
+    @media (max-width: 500px) { .group { grid-template-columns: repeat(2, 1fr); } .two { grid-template-columns: 1fr; gap: 0; } .phase-fields { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body><main>
+  <h1>红绿灯 / R-L 路牌</h1>
+  <p class="sub">ESP32-S3 蓝牙控制台</p>
+  <section class="card">
+    <h2>蓝牙连接</h2>
+    <button type="button" class="primary" id="connect">连接蓝牙</button>
+    <p class="hint" id="connectionStatus" role="status">请选择 TrafficSign-BLE</p>
+  </section>
+  <div id="controls" inert>
+  <section class="card">
+    <h2>当前状态</h2>
+    <div class="status"><span class="pill" id="lightStatus">灯色：—</span><span class="pill" id="directionStatus">路牌：—</span></div>
+  </section>
+  <section class="card">
+    <h2>手动切换</h2>
+    <div class="group">
+      <button type="button" data-light="red">🔴 红灯</button>
+      <button type="button" data-light="amber">🟡 黄灯</button>
+      <button type="button" data-light="green">🟢 绿灯</button>
+      <button type="button" data-light="off">⚫ 熄灯</button>
+    </div>
+    <label>路牌翻面</label>
+    <div class="group signs">
+      <button type="button" data-direction="L">← L</button>
+      <button type="button" data-direction="R">R →</button>
+    </div>
+    <label for="redBrightness">红灯亮度：<span id="redBrightnessValue">40</span> / 128</label>
+    <input id="redBrightness" data-brightness="red" type="range" min="1" max="128" value="40">
+    <label for="amberBrightness">黄灯亮度：<span id="amberBrightnessValue">40</span> / 128</label>
+    <input id="amberBrightness" data-brightness="amber" type="range" min="1" max="128" value="40">
+    <label for="greenBrightness">绿灯亮度：<span id="greenBrightnessValue">40</span> / 128</label>
+    <input id="greenBrightness" data-brightness="green" type="range" min="1" max="128" value="40">
+  </section>
+  <section class="card">
+    <h2>灯色循环</h2>
+    <p class="hint" id="lightProgramStatus">正在读取方案…</p>
+    <form id="lightProgramForm">
+      <div id="lightSteps"></div>
+      <p><button type="button" id="addLightStep">＋ 添加灯色步骤</button></p>
+      <p><button class="primary" type="submit">保存并启动灯色循环</button> <button type="button" id="stopLightProgram">停止灯色循环</button></p>
+    </form>
+  </section>
+  <section class="card">
+    <h2>路牌循环</h2>
+    <p class="hint" id="signProgramStatus">正在读取方案…</p>
+    <form id="signProgramForm">
+      <div id="signSteps"></div>
+      <p><button type="button" id="addSignStep">＋ 添加路牌步骤</button></p>
+      <p><button class="primary" type="submit">保存并启动路牌循环</button> <button type="button" id="stopSignProgram">停止路牌循环</button></p>
+    </form>
+  </section>
+  <p class="hint">每个输出可独立循环运行。手动改变灯色只停止灯色循环；手动翻面只停止路牌循环。</p>
+</div>
+</main><div id="toast" role="status"></div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const labels = {red:'红灯', amber:'黄灯', green:'绿灯', off:'熄灯'};
+  const outputLabels = {light:'灯色', sign:'路牌'};
+  const loadedSignature = {light:null, sign:null};
+  const editorDirty = {light:false, sign:false};
+  const brightnessSliders = document.querySelectorAll('[data-brightness]');
+  let toastTimer;
+  const serviceUuid = '8b4a0001-7ef2-4a1b-9f61-1171cc685110';
+  const commandUuid = '8b4a0002-7ef2-4a1b-9f61-1171cc685110';
+  const replyUuid = '8b4a0003-7ef2-4a1b-9f61-1171cc685110';
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const lightValues = ['off', 'red', 'amber', 'green'];
+  const signValues = ['L', 'R'];
+  let link = null;
+  let pending = Promise.resolve();
+  let polling = false;
+  let statusErrorShown = false;
+
+  function toast(message) {
+    $('toast').textContent = message; $('toast').style.display = 'block';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').style.display = 'none', 3800);
+  }
+  async function exchange(connection, command) {
+    const send = packet => connection.command.writeValueWithResponse
+      ? connection.command.writeValueWithResponse(encoder.encode(packet))
+      : connection.command.writeValue(encoder.encode(packet));
+    // Commands use ASCII. Keep each write within the default 20-byte ATT payload.
+    if (command.length <= 20) {
+      await send(command);
+    } else {
+      await send('^' + command.slice(0, 19));
+      let offset = 19;
+      while (command.length - offset > 19) {
+        await send('+' + command.slice(offset, offset + 19));
+        offset += 19;
+      }
+      await send('!' + command.slice(offset));
+    }
+    const deadline = Date.now() + 5000;
+    do {
+      const result = decoder.decode(await connection.reply.readValue());
+      if (result.startsWith('E ')) throw new Error(result.slice(2));
+      if (result !== 'P') return result;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    } while (Date.now() < deadline);
+    throw new Error('等待设备响应超时');
+  }
+
+  function decodeStatus(response) {
+    const [light, direction, redBrightness, amberBrightness, greenBrightness,
+           lightProgram, signProgram] = JSON.parse(response);
+    function decodeProgram([running, currentStep, nextInSeconds, ...steps], values) {
+      return {
+        running: Boolean(running), currentStep, nextInSeconds, stepCount: steps.length,
+        steps: steps.map(([value, durationSeconds]) => ({value:values[value], durationSeconds}))
+      };
+    }
+    return {
+      light: lightValues[light], direction: signValues[direction],
+      redBrightness, amberBrightness, greenBrightness,
+      lightProgram: decodeProgram(lightProgram, lightValues),
+      signProgram: decodeProgram(signProgram, signValues)
+    };
+  }
+
+  function api(command = 'S') {
+    const connection = link;
+    const request = pending.then(async () => {
+      if (!connection || connection !== link || !connection.device.gatt.connected)
+        throw new Error('请先连接蓝牙');
+      const result = await exchange(connection, command);
+      if (command !== 'S' && result !== 'OK') throw new Error('设备返回了无效响应');
+      const data = decodeStatus(command === 'S' ? result : await exchange(connection, 'S'));
+      if (connection !== link) throw new Error('蓝牙已断开');
+      render(data);
+      return data;
+    });
+    pending = request.catch(() => {});
+    return request;
+  }
+
+  async function action(command, successMessage) {
+    try { await api(command); if (successMessage) toast(successMessage); }
+    catch (error) { toast('操作失败：' + error.message); }
+  }
+
+  function resetConnection(message) {
+    link = null;
+    pending = Promise.resolve();
+    statusErrorShown = false;
+    $('controls').inert = true;
+    $('connect').textContent = '连接蓝牙';
+    $('lightStatus').textContent = '灯色：—';
+    $('directionStatus').textContent = '路牌：—';
+    $('connectionStatus').textContent = message;
+    for (const output of ['light', 'sign']) {
+      loadedSignature[output] = null;
+      editorDirty[output] = false;
+      $(output + 'ProgramStatus').textContent = '等待连接';
+    }
+  }
+
+  async function connect() {
+    if (link) {
+      link.device.gatt.disconnect();
+      return;
+    }
+    const button = $('connect');
+    button.disabled = true;
+    let device;
+    try {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{name:'TrafficSign-BLE'}], optionalServices: [serviceUuid]
+      });
+      device.addEventListener('gattserverdisconnected', () => {
+        if (link?.device === device) resetConnection('蓝牙已断开，可以重新连接');
+      }, {once:true});
+      $('connectionStatus').textContent = '正在连接，如有配对提示请输入设备配对码';
+      const server = await device.gatt.connect();
+      const service = await server.getPrimaryService(serviceUuid);
+      const command = await service.getCharacteristic(commandUuid);
+      const reply = await service.getCharacteristic(replyUuid);
+      link = {device, command, reply};
+      await api();
+      $('controls').inert = false;
+      button.textContent = '断开蓝牙';
+      $('connectionStatus').textContent = '已连接 ' + device.name;
+    } catch (error) {
+      if (device?.gatt.connected) device.gatt.disconnect();
+      resetConnection('连接失败：' + error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  function render(data) {
+    $('lightStatus').textContent = '灯色：' + labels[data.light];
+    $('directionStatus').textContent = '路牌：' + data.direction;
+    brightnessSliders.forEach(slider => {
+      if (slider.disabled || slider.matches(':active')) return;
+      const value = data[slider.id];
+      slider.value = value;
+      $(slider.id + 'Value').textContent = value;
+    });
+    document.querySelectorAll('[data-light]').forEach(button => {
+      const active = button.dataset.light === data.light;
+      button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active));
+    });
+    document.querySelectorAll('[data-direction]').forEach(button => {
+      const active = button.dataset.direction === data.direction;
+      button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active));
+    });
+    renderProgram('light', data.lightProgram);
+    renderProgram('sign', data.signProgram);
+  }
+  function formatInterval(seconds) {
+    if (seconds >= 3600 && seconds % 3600 === 0) return (seconds / 3600) + ' 小时';
+    if (seconds >= 60 && seconds % 60 === 0) return (seconds / 60) + ' 分钟';
+    return seconds + ' 秒';
+  }
+  function renderProgram(output, program) {
+    const status = $(output + 'ProgramStatus');
+    status.textContent = program.running
+      ? '运行中 · 第 ' + (program.currentStep + 1) + ' / ' + program.stepCount + ' 步 · ' +
+        formatInterval(program.nextInSeconds) + ' 后切换'
+      : program.stepCount ? '已停止 · 共 ' + program.stepCount + ' 步' : '尚未保存方案';
+    $('stop' + (output === 'light' ? 'Light' : 'Sign') + 'Program').disabled = !program.running;
+    const signature = JSON.stringify(program.steps);
+    if (loadedSignature[output] === null ||
+        (!editorDirty[output] && signature !== loadedSignature[output])) {
+      const defaults = output === 'light'
+        ? [{durationSeconds:10, value:'red'}, {durationSeconds:3, value:'amber'}, {durationSeconds:10, value:'green'}]
+        : [{durationSeconds:10, value:'L'}, {durationSeconds:10, value:'R'}];
+      renderSteps(output, program.steps.length ? program.steps : defaults,
+                  program.running ? program.currentStep : -1);
+      loadedSignature[output] = signature;
+    } else if (!editorDirty[output]) {
+      highlightCurrent(output, program.running ? program.currentStep : -1);
+    }
+  }
+  function renderSteps(output, steps, currentStep) {
+    const container = $(output + 'Steps');
+    container.replaceChildren();
+    steps.forEach((step, index) => {
+      const row = document.createElement('div');
+      row.className = 'phase'; row.dataset.index = String(index); row.dataset.output = output;
+      const title = document.createElement('div'); title.className = 'phase-title';
+      const name = document.createElement('span'); name.textContent = '第 ' + (index + 1) + ' 步';
+      const actions = document.createElement('div'); actions.className = 'phase-actions';
+      const up = document.createElement('button');
+      up.type = 'button'; up.className = 'move-step'; up.dataset.move = 'up';
+      up.textContent = '上移'; up.disabled = index === 0;
+      const down = document.createElement('button');
+      down.type = 'button'; down.className = 'move-step'; down.dataset.move = 'down';
+      down.textContent = '下移'; down.disabled = index === steps.length - 1;
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'danger remove-step';
+      remove.textContent = '删除'; remove.disabled = steps.length <= 2;
+      actions.append(up, down, remove); title.append(name, actions);
+      const fields = document.createElement('div'); fields.className = 'phase-fields';
+      const duration = document.createElement('div');
+      const label = document.createElement('label'); label.textContent = '持续秒数';
+      const input = document.createElement('input');
+      input.type = 'number'; input.min = '1'; input.max = '2592000'; input.step = '1';
+      input.required = true; input.value = String(step.durationSeconds); input.dataset.field = 'duration';
+      duration.append(label, input); fields.append(duration);
+      const value = output === 'light'
+        ? makeSelect('切换为', 'value', [['red','红灯'],['amber','黄灯'],['green','绿灯'],['off','熄灯']], step.value)
+        : makeSelect('翻到', 'value', [['L','L'],['R','R']], step.value);
+      fields.append(value);
+      row.append(title, fields); container.append(row);
+    });
+    highlightCurrent(output, currentStep);
+  }
+  function makeSelect(labelText, field, options, selected) {
+    const wrapper = document.createElement('div');
+    const label = document.createElement('label'); label.textContent = labelText;
+    const select = document.createElement('select'); select.dataset.field = field;
+    for (const [value, text] of options) {
+      const option = document.createElement('option'); option.value = value;
+      option.textContent = text; select.append(option);
+    }
+    select.value = selected; wrapper.append(label, select); return wrapper;
+  }
+  function highlightCurrent(output, index) {
+    $(output + 'Steps').querySelectorAll('.phase')
+      .forEach((row, i) => row.classList.toggle('current', i === index));
+  }
+  function readSteps(output) {
+    return [...$(output + 'Steps').querySelectorAll('.phase')].map(row => ({
+      durationSeconds:row.querySelector('[data-field="duration"]').value,
+      value:row.querySelector('[data-field="value"]').value
+    }));
+  }
+  document.querySelectorAll('[data-light]').forEach(button =>
+    button.onclick = () => action('light=' + button.dataset.light, '灯色已切换'));
+  document.querySelectorAll('[data-direction]').forEach(button =>
+    button.onclick = () => action('direction=' + button.dataset.direction, '路牌已切换'));
+  brightnessSliders.forEach(slider => {
+    slider.oninput = () => $(slider.id + 'Value').textContent = slider.value;
+    slider.onchange = async () => {
+      slider.disabled = true;
+      try {
+        await action(slider.dataset.brightness + '=' + slider.value, labels[slider.dataset.brightness] + '亮度已更新');
+      } finally {
+        slider.disabled = false;
+      }
+    };
+  });
+  function setupProgramEditor(output) {
+    const stepsId = output + 'Steps';
+    const formId = output + 'ProgramForm';
+    const title = outputLabels[output];
+    const command = output === 'light' ? 'L' : 'R';
+    const stopId = output === 'light' ? 'stopLightProgram' : 'stopSignProgram';
+    $(stepsId).addEventListener('input', () => editorDirty[output] = true);
+    $(stepsId).addEventListener('change', () => editorDirty[output] = true);
+    $(stepsId).addEventListener('click', event => {
+      const button = event.target;
+      const row = button.closest('.phase');
+      if (!row) return;
+      const rows = readSteps(output);
+      const index = Number(row.dataset.index);
+      if (button.classList.contains('move-step')) {
+        const target = button.dataset.move === 'up' ? index - 1 : index + 1;
+        [rows[index], rows[target]] = [rows[target], rows[index]];
+      } else if (button.classList.contains('remove-step')) rows.splice(index, 1);
+      else return;
+      editorDirty[output] = true; renderSteps(output, rows, -1);
+    });
+    $('add' + (output === 'light' ? 'Light' : 'Sign') + 'Step').onclick = () => {
+      const rows = readSteps(output);
+      if (rows.length >= 12) { toast('最多添加 12 步'); return; }
+      const previous = rows[rows.length - 1];
+      const next = output === 'light'
+        ? {red:'amber', amber:'green', green:'red', off:'red'}[previous.value]
+        : previous.value === 'L' ? 'R' : 'L';
+      rows.push({durationSeconds:10, value:next});
+      editorDirty[output] = true; renderSteps(output, rows, -1);
+    };
+    $(formId).onsubmit = async event => {
+      event.preventDefault();
+      const steps = readSteps(output);
+      if (steps.length < 2 || steps.length > 12 || steps.some(step =>
+          !Number.isInteger(Number(step.durationSeconds)) || Number(step.durationSeconds) < 1 ||
+          Number(step.durationSeconds) > 2592000)) {
+        toast(title + '方案需有 2 至 12 步，每步持续 1 秒至 30 天'); return;
+      }
+      const list = steps.map(step => step.value + ':' + step.durationSeconds).join(',');
+      try {
+        const data = await api(command + ' ' + list);
+        editorDirty[output] = false;
+        loadedSignature[output] = JSON.stringify(data[output + 'Program'].steps);
+        highlightCurrent(output, 0);
+        toast(title + '循环已保存并启动');
+      } catch (error) { toast('操作失败：' + error.message); }
+    };
+    $(stopId).onclick = () => action('X' + command, title + '循环已停止');
+  }
+  setupProgramEditor('light');
+  setupProgramEditor('sign');
+  if (navigator.bluetooth) {
+    $('connect').onclick = connect;
+  } else {
+    $('connect').disabled = true;
+    $('connectionStatus').textContent = '请通过 HTTPS 在 Android Chrome 或 iPhone 的 Bluefy 中打开本页';
+  }
+  setInterval(() => {
+    if (!link || $('connect').disabled || polling) return;
+    polling = true;
+    api().then(() => statusErrorShown = false).catch(error => {
+      if (link && !statusErrorShown) toast('状态读取失败：' + error.message);
+      statusErrorShown = true;
+    }).finally(() => polling = false);
+  }, 5000);
+})();
+</script>
+</body></html>
